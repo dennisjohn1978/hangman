@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hangman · Das Wortspiel</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #101417; color: #f5f4ed; font: 1rem/1.5 system-ui, sans-serif; }
+  main { width: min(100% - 2rem, 67rem); margin: auto; padding: 3rem 0; }
+  header { border-bottom: 1px solid #394147; padding-bottom: 1.4rem; margin-bottom: 1.5rem; }
+  h1 { font-size: clamp(3rem, 11vw, 7rem); line-height: .95; letter-spacing: -.08em; margin: 0; }
+  h2 { margin: 0; font-size: clamp(1.4rem, 4vw, 2rem); }
+  header p { margin-bottom: 0; }
+  p, small { color: #bcc7ca; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 1rem; }
+  .panel { background: #1a2126; border: 1px solid #394147; border-radius: 1.25rem; padding: clamp(1rem, 4vw, 2rem); }
+  .figure { background: #d7f56a; color: #141a12; display: grid; align-content: space-between; min-height: 19rem; }
+  canvas { width: min(100%, 15rem); height: auto; justify-self: center; }
+  .meter { font-weight: 750; margin: 0; color: inherit; }
+  .toolbar, .keyboard, .word { display: flex; gap: .45rem; flex-wrap: wrap; }
+  .toolbar { margin-top: 1rem; }
+  button { font: inherit; font-weight: 700; border: 1px solid #526068; border-radius: .55rem; background: #273239; color: inherit; min-height: 2.75rem; padding: .5rem .85rem; cursor: pointer; }
+  button:hover:not(:disabled), button[aria-pressed="true"], .primary { background: #d7f56a; color: #141a12; border-color: #d7f56a; }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  button:disabled { cursor: default; opacity: .55; }
+  .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .55rem; }
+  .choices button { text-align: left; min-height: 4.5rem; }
+  .choices small { display: block; color: inherit; font-weight: 500; }
+  .word { margin: 1.2rem 0; }
+  .letter { display: grid; place-items: center; width: clamp(1rem, 4.6vw, 2.2rem); min-height: 2.3rem; border-bottom: 2px solid #d7f56a; font: bold 1.2rem ui-monospace, monospace; }
+  .missed { color: #ffb59f; border-color: currentColor; }
+  .keyboard button { min-width: 2.75rem; padding: .4rem; }
+  .keyboard .correct { background: #d7f56a; color: #141a12; }
+  .keyboard .incorrect { color: #ffc3b1; }
+  @media (max-width: 42rem) {
+    main { padding: 1.6rem 0; }
+    .layout { grid-template-columns: 1fr; }
+    .figure { min-height: 0; }
+    canvas { width: 9rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Hangman</h1>
+    <p>Errate das Wort, bevor die Figur vollständig ist.</p>
+  </header>
+  <div class="layout">
+    <aside class="panel figure">
+      <canvas id="figure" width="300" height="250" aria-hidden="true"></canvas>
+      <p class="meter" id="meter">0 von 6 Fehlversuchen</p>
+    </aside>
+    <section class="panel">
+      <div id="selection">
+        <h2 tabindex="-1" id="choose-title">Wort auswählen</h2>
+        <div class="toolbar" role="group" aria-label="Spielmodus">
+          <button type="button" id="solo" aria-pressed="true">Solo</button>
+          <button type="button" id="pair" aria-pressed="false">Zu zweit</button>
+        </div>
+        <p id="instructions"></p>
+        <div class="choices" id="choices"></div>
+        <div class="toolbar"><button type="button" id="shuffle">Neue Vorschläge</button></div>
+      </div>
+      <div id="game" hidden>
+        <h2 tabindex="-1" id="category"></h2>
+        <div id="word" class="word"></div>
+        <p id="status" role="status"></p>
+        <div class="keyboard" id="keyboard" role="group" aria-label="Buchstaben"></div>
+        <div class="toolbar"><button type="button" id="restart">Zur Wortauswahl</button></div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+  const words = {
+    Tiere: ["Pinguin", "Fledermaus", "Känguru", "Schmetterling", "Flamingo", "Eichhörnchen"],
+    Natur: ["Wasserfall", "Regenbogen", "Löwenzahn", "Vulkan", "Schneeflocke", "Gewitter"],
+    Essen: ["Pfannkuchen", "Marzipan", "Erdbeere", "Kürbissuppe", "Apfelstrudel", "Brezel"],
+    Alltag: ["Regenschirm", "Schlüssel", "Zahnbürste", "Taschenlampe", "Kalender", "Fahrrad"]
+  };
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜ";
+  const limit = 6;
+  const get = id => document.getElementById(id);
+  const ctx = get("figure").getContext("2d");
+  const keys = new Map();
+  let solo = true;
+  let offers = [];
+  let word = "";
+  let guesses = new Set();
+  let mistakes = 0;
+  let phase = "selection";
+
+  function draw() {
+    ctx.clearRect(0, 0, 300, 250);
+    ctx.strokeStyle = "#141a12";
+    ctx.lineWidth = 6;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(40, 226);
+    ctx.lineTo(162, 226);
+    ctx.moveTo(76, 226);
+    ctx.lineTo(76, 26);
+    ctx.lineTo(214, 26);
+    ctx.lineTo(214, 55);
+    ctx.moveTo(76, 69);
+    ctx.lineTo(119, 26);
+    ctx.stroke();
+    if (mistakes > 0) {
+      ctx.beginPath();
+      ctx.arc(214, 77, 20, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const strokes = [
+      [214, 97, 214, 159], [214, 114, 182, 141], [214, 114, 246, 141],
+      [214, 159, 187, 200], [214, 159, 241, 200]
+    ];
+    for (const [x, y, endX, endY] of strokes.slice(0, Math.max(0, mistakes - 1))) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+    }
+    get("meter").textContent = `${mistakes} von ${limit} Fehlversuchen`;
+  }
+
+  function showOffers() {
+    get("solo").setAttribute("aria-pressed", solo);
+    get("pair").setAttribute("aria-pressed", !solo);
+    get("instructions").textContent = solo
+      ? "Wähle eine Kategorie. Das Wort bleibt verdeckt."
+      : "Eine Person wählt das Wort. Die andere schaut erst zum Raten hin.";
+    get("choices").replaceChildren();
+    for (const [category, candidate] of offers) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = solo ? category : candidate;
+      const detail = document.createElement("small");
+      detail.textContent = solo ? `${candidate.length} Buchstaben` : category;
+      button.append(detail);
+      button.addEventListener("click", () => start(category, candidate));
+      get("choices").append(button);
+    }
+  }
+
+  function shuffle() {
+    const previous = new Map(offers);
+    offers = Object.entries(words).map(([category, candidates]) => {
+      const eligible = candidates.filter(candidate => candidate !== previous.get(category));
+      return [category, eligible[Math.floor(Math.random() * eligible.length)]];
+    });
+    showOffers();
+  }
+
+  function start(category, candidate) {
+    word = candidate.toLocaleUpperCase("de");
+    guesses = new Set();
+    mistakes = 0;
+    phase = "playing";
+    get("category").textContent = category;
+    get("selection").hidden = true;
+    get("game").hidden = false;
+    render("Wähle einen Buchstaben oder tippe ihn auf deiner Tastatur.");
+    get("category").focus();
+  }
+
+  function render(message) {
+    draw();
+    const slots = [...word].map(letter => {
+      const slot = document.createElement("span");
+      const known = guesses.has(letter);
+      slot.className = phase === "lost" && !known ? "letter missed" : "letter";
+      slot.textContent = known || phase === "lost" ? letter : "";
+      slot.setAttribute("aria-hidden", "true");
+      return slot;
+    });
+    get("word").replaceChildren(...slots);
+    get("word").setAttribute("role", "img");
+    get("word").setAttribute("aria-label", `Wort: ${slots.map(slot => slot.textContent || "leer").join(", ")}`);
+    for (const [letter, button] of keys) {
+      button.disabled = phase !== "playing" || guesses.has(letter);
+      button.className = guesses.has(letter) ? (word.includes(letter) ? "correct" : "incorrect") : "";
+    }
+    get("status").textContent = message;
+    get("restart").textContent = phase === "playing" ? "Zur Wortauswahl" : "Nächste Runde";
+  }
+
+  function guess(letter) {
+    if (phase !== "playing" || !alphabet.includes(letter) || guesses.has(letter)) return;
+    guesses.add(letter);
+    const hit = word.includes(letter);
+    if (!hit) mistakes++;
+    if ([...word].every(character => guesses.has(character))) phase = "won";
+    else if (mistakes === limit) phase = "lost";
+    if (phase === "won") render(`Gewonnen! Das Wort war ${word}.`);
+    else if (phase === "lost") render(`Runde verloren. Das Wort war ${word}.`);
+    else render(hit ? `${letter} ist im Wort.` : `${letter} fehlt. Noch ${limit - mistakes} Fehlversuche möglich.`);
+    if (phase !== "playing") get("restart").focus();
+  }
+
+  for (const letter of alphabet) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = letter;
+    button.addEventListener("click", () => {
+      const hadFocus = document.activeElement === button;
+      guess(letter);
+      if (hadFocus && phase === "playing") {
+        const remaining = [...keys.values()].filter(key => !key.disabled);
+        (remaining.find(key => key.textContent > letter) || remaining[0])?.focus();
+      }
+    });
+    keys.set(letter, button);
+    get("keyboard").append(button);
+  }
+
+  document.addEventListener("keydown", event => {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.key.length !== 1) return;
+    const letter = event.key.toLocaleUpperCase("de");
+    if (letter.length === 1) guess(letter);
+  });
+  get("solo").addEventListener("click", () => { solo = true; showOffers(); });
+  get("pair").addEventListener("click", () => { solo = false; showOffers(); });
+  get("shuffle").addEventListener("click", shuffle);
+  get("restart").addEventListener("click", () => {
+    phase = "selection";
+    mistakes = 0;
+    get("game").hidden = true;
+    get("selection").hidden = false;
+    shuffle();
+    draw();
+    get("choose-title").focus();
+  });
+  shuffle();
+  draw();
+</script>
+</body>
+</html>
